@@ -9,8 +9,42 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.13" }
-      - run: echo "$KEY" | base64 -d > release.jks
-        env: { KEY: "${{ secrets.KEYSTORE_B64 }}" }
+      - name: Decode and validate release keystore
+        run: |
+          set -eu
+          test -n "$KEY" || { echo "KEYSTORE_B64 secret is missing or empty" >&2; exit 1; }
+          test -n "$KEY_PASS" || { echo "KEY_PASS secret is missing or empty" >&2; exit 1; }
+          printf '%s' "$KEY" | base64 --decode > release.jks
+          test -s release.jks || { echo "KEYSTORE_B64 did not decode to a keystore" >&2; exit 1; }
+
+          header=$(od -An -tx1 -N4 release.jks | tr -d ' \n')
+          if [ "$header" = "feedfeed" ]; then
+            if keytool -list -keystore release.jks -storetype JKS -storepass "$KEY_PASS" -alias kkm >/dev/null 2>&1; then
+              echo "Validated JKS release keystore"
+              exit 0
+            fi
+          else
+            case "$header" in
+              30*) ;;
+              *) echo "KEYSTORE_B64 does not contain a recognizable JKS or PKCS12 keystore" >&2; exit 1 ;;
+            esac
+          fi
+
+          if keytool -importkeystore \
+              -srckeystore release.jks -srcstoretype PKCS12 -srcstorepass "$KEY_PASS" \
+              -destkeystore release-normalized.jks -deststoretype JKS -deststorepass "$KEY_PASS" \
+              -noprompt >/dev/null 2>&1; then
+            mv release-normalized.jks release.jks
+            keytool -list -keystore release.jks -storetype JKS -storepass "$KEY_PASS" -alias kkm >/dev/null
+            echo "Converted PKCS12 release keystore to JKS"
+            exit 0
+          fi
+
+          echo "KEYSTORE_B64 is not a valid JKS or PKCS12 keystore, or KEY_PASS/alias kkm is incorrect" >&2
+          exit 1
+        env:
+          KEY: "${{ secrets.KEYSTORE_B64 }}"
+          KEY_PASS: "${{ secrets.KEY_PASS }}"
       - run: gradle assembleRelease
         env: { KEY_PASS: "${{ secrets.KEY_PASS }}" }
       - uses: actions/upload-artifact@v4

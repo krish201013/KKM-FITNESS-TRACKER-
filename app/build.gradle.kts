@@ -16,6 +16,7 @@ android {
     signingConfigs {
         create("release") {
             storeFile = rootProject.file("release.jks")
+            storeType = "JKS"
             storePassword = System.getenv("KEY_PASS")
             keyAlias = "kkm"
             keyPassword = System.getenv("KEY_PASS")
